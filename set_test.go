@@ -277,6 +277,17 @@ func TestMarshalSet(t *testing.T) {
 				Comment:      "test-comment",
 			},
 		},
+		{
+			name: "Object map ip-limit",
+			set: Set{
+				Name:     "test-objmap",
+				ID:       uint32(6),
+				Table:    tbl,
+				KeyType:  TypeIPAddr,
+				IsObjMap: true,
+				ObjType:  ObjTypeLimit,
+			},
+		},
 	}
 
 	for i, tt := range tests {

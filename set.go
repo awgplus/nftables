@@ -271,6 +271,10 @@ type Set struct {
 	Comment      string
 	// Indicates that the set has "size" specifier
 	Size uint32
+	// IsObjMap marks an object map: its elements map keys to stateful
+	// objects of type ObjType, named by SetElement.Obj.
+	IsObjMap bool
+	ObjType  ObjType
 }
 
 // SetElement represents a data point within a set.
@@ -295,6 +299,8 @@ type SetElement struct {
 	Comment string
 	// Indicates an unbounded interval [start, ∞) with no end element.
 	IntervalOpen bool
+	// Obj names the stateful object an element of an object map points to.
+	Obj string
 }
 
 func (s *SetElement) decode(fam byte) func(b []byte) error {
@@ -329,6 +335,8 @@ func (s *SetElement) decode(fam byte) func(b []byte) error {
 				s.Timeout = time.Millisecond * time.Duration(ad.Uint64())
 			case unix.NFTA_SET_ELEM_EXPIRATION:
 				s.Expires = time.Millisecond * time.Duration(ad.Uint64())
+			case unix.NFTA_SET_ELEM_OBJREF:
+				s.Obj = ad.String()
 			case unix.NFTA_SET_ELEM_USERDATA:
 				userData := ad.Bytes()
 				// Try to extract comment from userdata if present
@@ -557,6 +565,9 @@ func (cc *Conn) marshalSetElement(s *Set, e *SetElement) ([]byte, error) {
 	if len(userData) > 0 {
 		item = append(item, netlink.Attribute{Type: unix.NFTA_SET_ELEM_USERDATA, Data: userData})
 	}
+	if e.Obj != "" {
+		item = append(item, netlink.Attribute{Type: unix.NFTA_SET_ELEM_OBJREF, Data: []byte(e.Obj + "\x00")})
+	}
 
 	if e.Counter != nil {
 		counter, err := expr.Marshal(byte(s.Table.Family), e.Counter)
@@ -593,6 +604,8 @@ func (cc *Conn) AddSet(s *Set, vals []SetElement) error {
 			s.Name = "__set%d"
 			if s.IsMap {
 				s.Name = "__map%d"
+			} else if s.IsObjMap {
+				s.Name = "__objmap%d"
 			}
 		}
 	}
@@ -609,6 +622,9 @@ func (cc *Conn) AddSet(s *Set, vals []SetElement) error {
 	}
 	if s.IsMap {
 		flags |= unix.NFT_SET_MAP
+	}
+	if s.IsObjMap {
+		flags |= unix.NFT_SET_OBJECT
 	}
 	if s.HasTimeout {
 		flags |= unix.NFT_SET_TIMEOUT
@@ -637,6 +653,9 @@ func (cc *Conn) AddSet(s *Set, vals []SetElement) error {
 			tableInfo = append(tableInfo, netlink.Attribute{Type: unix.NFTA_SET_DATA_TYPE, Data: binaryutil.BigEndian.PutUint32(s.DataType.nftMagic)},
 				netlink.Attribute{Type: unix.NFTA_SET_DATA_LEN, Data: binaryutil.BigEndian.PutUint32(s.DataType.Bytes)})
 		}
+	}
+	if s.IsObjMap {
+		tableInfo = append(tableInfo, netlink.Attribute{Type: unix.NFTA_SET_OBJ_TYPE, Data: binaryutil.BigEndian.PutUint32(uint32(s.ObjType))})
 	}
 	if s.HasTimeout && s.Timeout != 0 {
 		// If Set's global timeout is specified, add it to set's attributes
@@ -835,6 +854,7 @@ func setsFromMsg(msg netlink.Message) (*Set, error) {
 			set.Anonymous = (flags & unix.NFT_SET_ANONYMOUS) != 0
 			set.Interval = (flags & unix.NFT_SET_INTERVAL) != 0
 			set.IsMap = (flags & unix.NFT_SET_MAP) != 0
+			set.IsObjMap = (flags & unix.NFT_SET_OBJECT) != 0
 			set.HasTimeout = (flags & unix.NFT_SET_TIMEOUT) != 0
 			set.Dynamic = (flags & unix.NFT_SET_EVAL) != 0
 			set.Concatenation = (flags & NFT_SET_CONCAT) != 0
@@ -860,6 +880,8 @@ func setsFromMsg(msg netlink.Message) (*Set, error) {
 			set.DataType = dt
 		case unix.NFTA_SET_DATA_LEN:
 			set.DataType.Bytes = binary.BigEndian.Uint32(ad.Bytes())
+		case unix.NFTA_SET_OBJ_TYPE:
+			set.ObjType = ObjType(ad.Uint32())
 		case unix.NFTA_SET_USERDATA:
 			data := ad.Bytes()
 			if val, ok := userdata.GetString(data, userdata.NFTNL_UDATA_SET_COMMENT); ok {
