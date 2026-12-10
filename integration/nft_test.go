@@ -171,6 +171,58 @@ func TestNFTables(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:       "AddObjectMap",
+			scriptPath: "testdata/add_objmap.nft",
+			goCommands: func(t *testing.T, c *nftables.Conn) {
+				c.FlushRuleset()
+
+				table := c.AddTable(&nftables.Table{
+					Name:   "test-table",
+					Family: nftables.TableFamilyIPv4,
+				})
+
+				c.AddObj(&nftables.NamedObj{
+					Table: table,
+					Name:  "test-limit",
+					Type:  nftables.ObjTypeLimit,
+					Obj:   &expr.Limit{Type: expr.LimitTypePktBytes, Rate: 1000, Unit: expr.LimitTimeSecond, Over: true},
+				})
+
+				objMap := &nftables.Set{
+					Table:    table,
+					Name:     "test-objmap",
+					KeyType:  nftables.TypeIPAddr,
+					IsObjMap: true,
+					ObjType:  nftables.ObjTypeLimit,
+				}
+				if err := c.AddSet(objMap, []nftables.SetElement{{Key: []byte{10, 0, 0, 2}, Obj: "test-limit"}}); err != nil {
+					t.Fatalf("failed to add Set %s: %v", objMap.Name, err)
+				}
+
+				chain := c.AddChain(&nftables.Chain{
+					Name:     "test-chain",
+					Table:    table,
+					Type:     nftables.ChainTypeFilter,
+					Hooknum:  nftables.ChainHookForward,
+					Priority: nftables.ChainPriorityFilter,
+				})
+
+				c.AddRule(&nftables.Rule{
+					Table: table,
+					Chain: chain,
+					Exprs: []expr.Any{
+						&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+						&expr.Objref{SetSrcReg: 1, SetName: objMap.Name, SetID: objMap.ID},
+						&expr.Verdict{Kind: expr.VerdictDrop},
+					},
+				})
+
+				if err := c.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

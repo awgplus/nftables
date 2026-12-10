@@ -6792,6 +6792,204 @@ func TestVmap(t *testing.T) {
 	}
 }
 
+func TestObjMap(t *testing.T) {
+	// The want byte sequences come from nft(8) --debug=mnl, with attributes
+	// in the order this package emits them.
+	want := [][]byte{
+		// batch begin
+		[]byte("\x00\x00\x00\x0a"),
+		// nft add map ip filter test-objmap { type ipv4_addr : limit \; }
+		[]byte("\x02\x00\x00\x00\x0b\x00\x01\x00\x66\x69\x6c\x74\x65\x72\x00\x00\x10\x00\x02\x00\x74\x65\x73\x74\x2d\x6f\x62\x6a\x6d\x61\x70\x00\x08\x00\x03\x00\x00\x00\x00\x40\x08\x00\x04\x00\x00\x00\x00\x07\x08\x00\x05\x00\x00\x00\x00\x04\x08\x00\x0a\x00\x00\x00\x00\x01\x08\x00\x0f\x00\x00\x00\x00\x04"),
+		// nft add element ip filter test-objmap { 10.0.0.2 : "rl_a_d" }
+		[]byte("\x02\x00\x00\x00\x10\x00\x02\x00\x74\x65\x73\x74\x2d\x6f\x62\x6a\x6d\x61\x70\x00\x08\x00\x04\x00\x00\x00\x00\x01\x0b\x00\x01\x00\x66\x69\x6c\x74\x65\x72\x00\x00\x20\x00\x03\x80\x1c\x00\x01\x80\x0c\x00\x01\x80\x08\x00\x01\x00\x0a\x00\x00\x02\x0b\x00\x09\x00\x72\x6c\x5f\x61\x5f\x64\x00\x00"),
+		// nft add rule ip filter forward limit name ip daddr map @test-objmap
+		[]byte("\x02\x00\x00\x00\x0b\x00\x01\x00\x66\x69\x6c\x74\x65\x72\x00\x00\x0c\x00\x02\x00\x66\x6f\x72\x77\x61\x72\x64\x00\x6c\x00\x04\x80\x34\x00\x01\x80\x0c\x00\x01\x00\x70\x61\x79\x6c\x6f\x61\x64\x00\x24\x00\x02\x80\x08\x00\x01\x00\x00\x00\x00\x01\x08\x00\x02\x00\x00\x00\x00\x01\x08\x00\x03\x00\x00\x00\x00\x10\x08\x00\x04\x00\x00\x00\x00\x04\x34\x00\x01\x80\x0b\x00\x01\x00\x6f\x62\x6a\x72\x65\x66\x00\x00\x24\x00\x02\x80\x08\x00\x03\x00\x00\x00\x00\x01\x0f\x00\x04\x00\x74\x65\x73\x74\x2d\x6f\x62\x6a\x6d\x61\x70\x00\x08\x00\x05\x00\x00\x00\x00\x01"),
+		// nft delete element ip filter test-objmap { 10.0.0.2 }
+		[]byte("\x02\x00\x00\x00\x10\x00\x02\x00\x74\x65\x73\x74\x2d\x6f\x62\x6a\x6d\x61\x70\x00\x08\x00\x04\x00\x00\x00\x00\x01\x0b\x00\x01\x00\x66\x69\x6c\x74\x65\x72\x00\x00\x14\x00\x03\x80\x10\x00\x01\x80\x0c\x00\x01\x80\x08\x00\x01\x00\x0a\x00\x00\x02"),
+		// batch end
+		[]byte("\x00\x00\x00\x0a"),
+	}
+
+	c, err := nftables.New(nftables.WithTestDial(
+		func(req []netlink.Message) ([]netlink.Message, error) {
+			for idx, msg := range req {
+				b, err := msg.MarshalBinary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(b) < 16 {
+					continue
+				}
+				b = b[16:]
+				if len(want) == 0 {
+					t.Errorf("no want entry for message %d: %x", idx, b)
+					continue
+				}
+				if got, want := b, want[0]; !bytes.Equal(got, want) {
+					t.Errorf("message %d: %s", idx, linediff(nfdump(got), nfdump(want)))
+				}
+				want = want[1:]
+			}
+			return req, nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	filter := &nftables.Table{Name: "filter", Family: nftables.TableFamilyIPv4}
+	objMap := &nftables.Set{
+		Table:    filter,
+		Name:     "test-objmap",
+		ID:       1,
+		KeyType:  nftables.TypeIPAddr,
+		IsObjMap: true,
+		ObjType:  nftables.ObjTypeLimit,
+	}
+	if err := c.AddSet(objMap, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetAddElements(objMap, []nftables.SetElement{{Key: []byte{10, 0, 0, 2}, Obj: "rl_a_d"}}); err != nil {
+		t.Fatal(err)
+	}
+	c.AddRule(&nftables.Rule{
+		Table: filter,
+		Chain: &nftables.Chain{Name: "forward", Type: nftables.ChainTypeFilter},
+		Exprs: []expr.Any{
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+			&expr.Objref{SetSrcReg: 1, SetName: objMap.Name, SetID: objMap.ID},
+		},
+	})
+	if err := c.SetDeleteElements(objMap, []nftables.SetElement{{Key: []byte{10, 0, 0, 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestObjMapLimit(t *testing.T) {
+	// Create a new network namespace to test these operations,
+	// and tear down the namespace at test completion.
+	c, newNS := nftest.OpenSystemConn(t, *enableSysTests)
+	defer nftest.CleanupSystemConn(t, newNS)
+	// Clear all rules at the beginning + end of the test.
+	c.FlushRuleset()
+	defer c.FlushRuleset()
+
+	filter := c.AddTable(&nftables.Table{
+		Family: nftables.TableFamilyIPv4,
+		Name:   "filter",
+	})
+	forward := c.AddChain(&nftables.Chain{
+		Name:     "forward",
+		Table:    filter,
+		Type:     nftables.ChainTypeFilter,
+		Hooknum:  nftables.ChainHookForward,
+		Priority: nftables.ChainPriorityFilter,
+	})
+	limit := func(name string, rate uint64) *nftables.NamedObj {
+		return &nftables.NamedObj{
+			Table: filter,
+			Name:  name,
+			Type:  nftables.ObjTypeLimit,
+			Obj:   &expr.Limit{Type: expr.LimitTypePktBytes, Rate: rate, Unit: expr.LimitTimeSecond, Over: true},
+		}
+	}
+	c.AddObj(limit("lim_a", 1000))
+	c.AddObj(limit("lim_b", 2000))
+
+	ipA, ipB := []byte{10, 0, 0, 2}, []byte{10, 0, 0, 3}
+	objMap := &nftables.Set{
+		Table:    filter,
+		Name:     "test-objmap",
+		KeyType:  nftables.TypeIPAddr,
+		IsObjMap: true,
+		ObjType:  nftables.ObjTypeLimit,
+	}
+	if err := c.AddSet(objMap, []nftables.SetElement{{Key: ipA, Obj: "lim_a"}, {Key: ipB, Obj: "lim_b"}}); err != nil {
+		t.Fatalf("c.AddSet(objMap) failed: %v", err)
+	}
+	c.AddRule(&nftables.Rule{
+		Table: filter,
+		Chain: forward,
+		Exprs: []expr.Any{
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+			&expr.Objref{SetSrcReg: 1, SetName: objMap.Name, SetID: objMap.ID},
+			&expr.Verdict{Kind: expr.VerdictDrop},
+		},
+	})
+	if err := c.Flush(); err != nil {
+		t.Fatalf("c.Flush() failed: %v", err)
+	}
+
+	got, err := c.GetSetByName(filter, objMap.Name)
+	if err != nil {
+		t.Fatalf("c.GetSetByName() failed: %v", err)
+	}
+	if !got.IsObjMap || got.ObjType != nftables.ObjTypeLimit || got.IsMap {
+		t.Errorf("got IsObjMap=%v ObjType=%v IsMap=%v, want IsObjMap=true ObjType=%v IsMap=false", got.IsObjMap, got.ObjType, got.IsMap, nftables.ObjTypeLimit)
+	}
+
+	elemObjs := func() map[string]string {
+		t.Helper()
+		elems, err := c.GetSetElements(objMap)
+		if err != nil {
+			t.Fatalf("c.GetSetElements() failed: %v", err)
+		}
+		objs := make(map[string]string, len(elems))
+		for _, e := range elems {
+			objs[net.IP(e.Key).String()] = e.Obj
+		}
+		return objs
+	}
+	if got, want := elemObjs(), map[string]string{"10.0.0.2": "lim_a", "10.0.0.3": "lim_b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("elements = %v, want %v", got, want)
+	}
+
+	rules, err := c.GetRules(filter, forward)
+	if err != nil {
+		t.Fatalf("c.GetRules() failed: %v", err)
+	}
+	if got, want := len(rules), 1; got != want {
+		t.Fatalf("unexpected number of rules: got %d, want %d", got, want)
+	}
+	if got, want := len(rules[0].Exprs), 3; got != want {
+		t.Fatalf("unexpected number of exprs: got %d, want %d", got, want)
+	}
+	// The kernel identifies the map by name only.
+	if got, want := rules[0].Exprs[1], (&expr.Objref{SetSrcReg: 1, SetName: objMap.Name}); !reflect.DeepEqual(got, want) {
+		t.Errorf("objref expr = %+v, want %+v", got, want)
+	}
+
+	// A limit object in use cannot be changed or deleted, so replacing the
+	// rate of lim_a takes one batch: unmap, delete, add, map again.
+	if err := c.SetDeleteElements(objMap, []nftables.SetElement{{Key: ipA}}); err != nil {
+		t.Fatal(err)
+	}
+	c.DeleteObject(limit("lim_a", 0))
+	c.AddObj(limit("lim_a", 3000))
+	if err := c.SetAddElements(objMap, []nftables.SetElement{{Key: ipA, Obj: "lim_a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetDeleteElements(objMap, []nftables.SetElement{{Key: ipB}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Flush(); err != nil {
+		t.Fatalf("second c.Flush() failed: %v", err)
+	}
+
+	if got, want := elemObjs(), map[string]string{"10.0.0.2": "lim_a"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("elements = %v, want %v", got, want)
+	}
+	obj, err := c.GetObject(limit("lim_a", 0))
+	if err != nil {
+		t.Fatalf("c.GetObject() failed: %v", err)
+	}
+	if got, want := obj.(*nftables.NamedObj).Obj.(*expr.Limit).Rate, uint64(3000); got != want {
+		t.Errorf("lim_a rate = %d, want %d", got, want)
+	}
+}
+
 func TestJHash(t *testing.T) {
 	// The want byte sequences come from stracing nft(8), e.g.:
 	// strace -f -v -x -s 2048 -eraw=sendto nft add rule filter prerouting mark set jhash ip saddr mod 2
